@@ -1431,46 +1431,21 @@ async function runAutoChunk(req, supabase, apiKey, ctx) {
         result.advanced = "metrics";
       }
     } else if (stepName === "metrics") {
-      // Рефреш matview — РОЗБИТО НА ДВА ЧАНКИ. sku_metrics виросла і разом з
-      // buyer_rfm не вкладалась у 60s Vercel → рефреш sku зрізався, мітка
-      // sku_metrics_at лишалась вчорашньою (а то й дані не дочитувались).
-      // Тепер кожна матвʼюшка — окремий чанк з повним бюджетом:
-      //   substep 'sku' → refresh_sku_metrics (~55s), потім
-      //   substep 'rfm' → refresh_buyer_rfm, потім reconcile.
-      const refreshWith = async (rpcName, timeoutMs) => Promise.race([
-        (async () => { const r = await supabase.rpc(rpcName); if (r && r.error) throw new Error(r.error.message); return true; })(),
-        new Promise((_, reject) => setTimeout(() => reject(new Error(rpcName + " timeout " + timeoutMs + "ms")), timeoutMs)),
-      ]);
-      const msub = state.current_substep || "sku";
-      if (msub === "sku") {
-        const ts = {};
-        try {
-          await refreshWith("refresh_sku_metrics", 55000);
-          result.metrics_sku = true;
-          ts.sku_metrics_at = new Date().toISOString();
-        } catch (err) {
-          result.metrics_sku_error = (err && err.message) || String(err);
-        }
-        await writeState(supabase, Object.assign({
-          current_step: "metrics", current_substep: "rfm", current_page: 1,
-          last_chunk_at: new Date().toISOString(),
-        }, ts));
-        result.advanced = "metrics/rfm";
-      } else {
-        const ts = {};
-        try {
-          await refreshWith("refresh_buyer_rfm", 30000);
-          result.metrics_rfm = true;
-          ts.buyer_rfm_at = new Date().toISOString();
-        } catch (err) {
-          result.metrics_rfm_error = (err && err.message) || String(err);
-        }
-        await writeState(supabase, Object.assign({
-          current_step: "reconcile", current_substep: null, current_page: 1,
-          last_chunk_at: new Date().toISOString(),
-        }, ts));
-        result.advanced = "reconcile";
-      }
+      // Рефреш matview робить pg_cron НА СТОРОНІ БД (міграція 063:
+      // refresh_matviews_if_ready — спрацьовує ПІСЛЯ status='done', рефрешить
+      // sku_metrics + buyer_rfm CONCURRENTLY до 300с і ставить sku_metrics_at/
+      // buyer_rfm_at). Тут НЕ рефрешимо: важкий refresh_sku_metrics (>55с) не
+      // влазив у 60с Vercel, обривався (AbortError) і РВАВ self-chain → цикл
+      // зависав на metrics, до 'done' не доходив, тож і pg_cron (умова status=
+      // 'done') не спрацьовував — matview застрягали вчорашніми. Просто
+      // просуваємось далі; свіжі matview поставить pg_cron протягом 30 хв після
+      // завершення циклу, завжди на СВІЖИХ даних і поза лімітом serverless.
+      await writeState(supabase, {
+        current_step: "reconcile", current_substep: null, current_page: 1,
+        last_chunk_at: new Date().toISOString(),
+      });
+      result.metrics = "delegated_to_pgcron";
+      result.advanced = "reconcile";
     } else if (stepName === "reconcile") {
       // Розпізнавання merge'ів. У звичайні дні кандидатів 0 — швидкий no-op.
       // Жорсткий cap 40с (Promise.race) ПОВЕРХ внутрішнього бюджету — гарантує,
@@ -1966,7 +1941,7 @@ module.exports = async function handler(req, res) {
         //  • reconcile — fan-out /buyer запитів (до ~40с).
         // Self-chain (fireSelf) одразу запускає наступну ланку, тож розриву в
         // часі немає (старий 75-год баг був БЕЗ self-chain, лише на keepalive).
-        if (stateAfter.current_step === "metrics" || stateAfter.current_step === "reconcile") break;
+        if (stateAfter.current_step === "reconcile") break;
       }
 
       const finalState = await readState(supabase);
