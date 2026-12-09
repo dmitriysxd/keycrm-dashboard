@@ -1936,12 +1936,15 @@ module.exports = async function handler(req, res) {
         // ВАЖКІ кроки отримують ЧИСТИЙ виклик (повні 60с), а не стекуються
         // поверх уже витрачених секунд поточного виклику — інакше вони
         // перевищують ліміт Vercel і гинуть ДО writeState, застрягаючи:
-        //  • metrics — рефреш matview (до ~45с); якщо почати після sales, що
-        //    з'їв бюджет, виклик вилітає за 60с → цикл зависав на metrics.
-        //  • reconcile — fan-out /buyer запитів (до ~40с).
+        //  • reconcile    — fan-out /buyer запитів (до ~40с).
+        //  • refresh_open — самопочинка «відкритих» заказів (до ~25с, KeyCRM).
+        //  • meta_spend   — Meta+Meta-ads+Google розхід ПАРАЛЕЛЬНО (до ~30с).
+        // Якщо, напр., refresh_open стартував після reconcile у ТОМУ Ж виклику,
+        // 40+25с вилітали за 60с → виклик гинув ДО writeState і цикл застрягав
+        // на refresh_open. Тож кожен з них — окрема ланка з повним бюджетом.
         // Self-chain (fireSelf) одразу запускає наступну ланку, тож розриву в
         // часі немає (старий 75-год баг був БЕЗ self-chain, лише на keepalive).
-        if (stateAfter.current_step === "reconcile") break;
+        if (["reconcile", "refresh_open", "meta_spend"].includes(stateAfter.current_step)) break;
       }
 
       const finalState = await readState(supabase);
