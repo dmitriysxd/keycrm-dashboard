@@ -1265,18 +1265,23 @@ function selfTriggerUrl(req) {
 
 async function fireSelf(req) {
   const url = selfTriggerUrl(req);
-  // Generous timeout: cold-start of the chained function can take 3-5s on
-  // Vercel; aborting too early means the receiver never gets the request
-  // and the chain dies after the first chunk.
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 8000);
-  try {
-    await fetch(url, { method: "GET", signal: controller.signal, keepalive: true });
-  } catch (_) {
-    // Abort or transient error is fine — request already left this instance.
-  } finally {
-    clearTimeout(timer);
-  }
+  // Надсилаємо наступну ланку З РЕЗЕРВОМ — ДВІ паралельні спроби. Якщо один
+  // стик губиться (cold-start приймача, обрив TCP, заморозка інстансу після
+  // res.json), другий долітає, і цикл не зупиняється. Дубля не буде: приймач
+  // бере атомарний лок (claim_ingest_lock), тож РІВНО ОДНА ланка виконується,
+  // друга бачить зайнятий лок і виходить (noop). Раніше єдиний загублений стик
+  // зупиняв цикл на години — бо GitHub keepalive через троттлінг підхоплює лише
+  // раз на 8-13 год (хоча розклад '*/2 год'), а Vercel-крон — лише раз на добу.
+  const fireOnce = () => {
+    // Generous timeout: cold-start of the chained function can take 3-5s on
+    // Vercel; aborting too early means the receiver never gets the request.
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 8000);
+    return fetch(url, { method: "GET", signal: controller.signal, keepalive: true })
+      .catch(() => {}) // abort / transient — запит уже пішов або підстрахує дубль
+      .finally(() => clearTimeout(timer));
+  };
+  await Promise.all([fireOnce(), fireOnce()]);
 }
 
 async function runAutoChunk(req, supabase, apiKey, ctx) {
