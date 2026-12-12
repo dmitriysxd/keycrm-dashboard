@@ -985,6 +985,30 @@ async function handleFreshness(req, res, supabase) {
     sources.sku_metrics = { synced_at: st.sku_metrics_at || null };
     sources.buyer_rfm = { synced_at: st.buyer_rfm_at || null };
   } catch (e) { /* no-op */ }
+
+  // Опортуністичне самолікування: якщо цикл "running" завис (last_chunk старіший
+  // за 8 хв — при нормальному прогресі він оновлюється кожні ~40с), фоново
+  // пінгуємо ingest. Лок (claim_ingest_lock) відсіває дубль, тож зайві пінги
+  // (кілька переглядів дашборда поспіль) нешкідливі. Так КОЖЕН перегляд
+  // дашборда піднімає застряглий цикл за хвилини — не чекаючи на троттлений
+  // GitHub-keepalive (реально раз на 8-13 год). Fire-and-forget, короткий
+  // таймаут; НЕ впливає на відповідь свіжості (помилки проковтуємо).
+  try {
+    const c = sources.cycle;
+    const lc = c && c.last_chunk_at ? new Date(c.last_chunk_at).getTime() : 0;
+    const stale = c && c.status === "running" && lc && (Date.now() - lc) > 8 * 60 * 1000;
+    if (stale && process.env.CRON_SECRET) {
+      const proto = ((req.headers["x-forwarded-proto"] || "https") + "").split(",")[0].trim();
+      const base = process.env.PUBLIC_URL ? process.env.PUBLIC_URL.replace(/\/+$/, "")
+        : process.env.VERCEL_PROJECT_PRODUCTION_URL ? "https://" + process.env.VERCEL_PROJECT_PRODUCTION_URL
+        : (proto + "://" + (req.headers.host || ""));
+      const u = base + "/api/cron/ingest?step=auto&secret=" + encodeURIComponent(process.env.CRON_SECRET);
+      const ctl = new AbortController();
+      const tm = setTimeout(() => ctl.abort(), 3000);
+      fetch(u, { method: "GET", signal: ctl.signal, keepalive: true }).catch(() => {}).finally(() => clearTimeout(tm));
+    }
+  } catch (_) { /* самолікування не повинно впливати на відповідь */ }
+
   return res.status(200).json({ now: new Date().toISOString(), sources });
 }
 
