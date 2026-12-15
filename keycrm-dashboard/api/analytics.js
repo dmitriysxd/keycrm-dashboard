@@ -559,16 +559,22 @@ async function handleMarketing(req, res, supabase) {
     const cac = (spend > 0 && a.n > 0) ? Math.round(spend / a.n) : null;
     const ltv = a.n ? Math.round(a.pt / a.n) : 0;
     const age = ymAge(a.month);
-    const monthlyProfit = age > 0 ? (a.pt / a.n) / age : null; // груба оцінка прибутку/міс на клієнта
     const hz = (sum, minAge) => (age >= minAge && a.n > 0) ? Math.round(sum / a.n) : null;
+    const ltvOpt = a.n_opt ? Math.round(a.pt_opt / a.n_opt) : 0;
+    const ltvRetail = a.n_retail ? Math.round(a.pt_retail / a.n_retail) : 0;
+    // LTV:CAC по сегментах — LTV сегмента ÷ СЕРЕДНІЙ (blended) CAC. Розхід чисто
+    // «оптовий» із загального бюджету не вичленити, тож CAC спільний; напрямок
+    // (опт цінніший за роздріб на вкладену гривню) правильний, цифра опту трохи
+    // оптимістична (оптовик привертається дорожче середнього).
     return {
       month: a.month, age_months: age,
       new_customers: a.n, new_opt: a.n_opt, new_retail: a.n_retail,
       spend: Math.round(spend), cac,
-      ltv, ltv_opt: a.n_opt ? Math.round(a.pt_opt / a.n_opt) : 0, ltv_retail: a.n_retail ? Math.round(a.pt_retail / a.n_retail) : 0,
+      ltv, ltv_opt: ltvOpt, ltv_retail: ltvRetail,
       ltv_3mo: hz(a.p3, 3), ltv_6mo: hz(a.p6, 6), ltv_12mo: hz(a.p12, 12),
       ltv_cac: (cac && cac > 0) ? +(ltv / cac).toFixed(1) : null,
-      payback_months: (cac && monthlyProfit && monthlyProfit > 0) ? +(cac / monthlyProfit).toFixed(1) : null,
+      ltv_cac_opt: (cac && cac > 0) ? +(ltvOpt / cac).toFixed(1) : null,
+      ltv_cac_retail: (cac && cac > 0) ? +(ltvRetail / cac).toFixed(1) : null,
     };
   });
 
