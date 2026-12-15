@@ -35,8 +35,9 @@
 - Google Ads — головний опт-мотор. Ретаргет — «дожиматель», нових оптовиків НЕ приводить. Reach/frequency у базі НЕМА (лише покази/кліки).
 
 ## Вкладки та ендпоінти
-- Вкладки: Маркетинг, Реклама/Кампанії, GA4, Сегменти, Залучення, Якість опту, Привів vs Закрив, SKU, Дозамовлення, Клієнти. Excel-експорт реклами (кнопка на Маркетинг/Кампанії).
-- `/api/analytics?type=`: marketing, cohorts, campaigns, freshness, ga4, segments, acquisition, assist, opt_quality, reorder_recs, reorder_log, **report_excel** (exceljs, вбудований у analytics.js, щоб не плодити 13-ту функцію).
+- Вкладки: Маркетинг, Реклама/Кампанії, GA4, Сегменти, Залучення, Якість опту, Привів vs Закрив, **LTV:CAC канали**, SKU, Дозамовлення, Клієнти. Excel-експорт реклами (кнопка на Маркетинг/Кампанії).
+- `/api/analytics?type=`: marketing, cohorts, campaigns, freshness, ga4, segments, acquisition, assist, **channel_ltv_cac**, opt_quality, reorder_recs, reorder_log, **report_excel** (exceljs, вбудований у analytics.js, щоб не плодити 13-ту функцію).
+- **channel_ltv_cac** (вкладка «LTV:CAC канали»): LTV:CAC по каналу ПРИВЛЕЧЕННЯ (канал першого заказу), окремо опт/розн. CAC сер. = розхід каналу ÷ всі нові (blended, як у когортах); LTV = пожиттєвий прибуток/клієнт. Розхід є лише Meta/Google/ручні з 2025-01; «безкошт.» канали = органіка/бренд. Два погляди на опт (цей vs опт-ROAS у Рекламі) — обидва вірні, опт-цифра трохи оптимістична (CAC середній).
 - Захист: `DASHBOARD_TOKEN` (query `token=`) для analytics; `CRON_SECRET` для `/api/cron/*`. **Значення — у Vercel env / Supabase Vault, у код і в цей файл НЕ писати.**
 
 ## Заплановані задачі

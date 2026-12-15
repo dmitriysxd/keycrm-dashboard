@@ -1779,6 +1779,79 @@ async function handleReportExcel(req, res, supabase) {
   return res.status(200).send(Buffer.from(buf));
 }
 
+// type=channel_ltv_cac — LTV:CAC по КАНАЛУ ПРИВЛЕЧЕННЯ (канал першого заказу),
+// окремо опт і розниця. CAC сер. = розхід каналу ÷ ВСІ нові клієнти каналу
+// (blended, як у когортах). LTV = пожиттєвий валовий прибуток/клієнт.
+// Два погляди на опт: цей (LTV vs середня ціна клієнта) + опт-ROAS у Рекламі.
+// Оговорка: опт дорожчий за середнього, тож опт-цифра трохи оптимістична.
+// Розхід є лише для Meta Ads / Google Ads / ручних (channel_costs) — з 2025-01.
+async function handleChannelLtvCac(req, res, supabase) {
+  const reDate = /^\d{4}-\d{2}-\d{2}$/;
+  const since = (req.query && reDate.test(String(req.query.since))) ? req.query.since : "2025-01-01";
+  const [orderRows, buyerRows, metaRows, googleRows, costRows] = await Promise.all([
+    fetchAll(() => supabase.rpc("marketing_order_facts", { _since: new Date("2015-01-01T00:00:00Z").toISOString(), _source: "bijboom-opt.com.ua" }).order("order_id", { ascending: true })),
+    fetchAll(() => supabase.from("buyers").select("buyer_id, client_type")),
+    fetchAll(() => supabase.from("meta_spend").select("date, spend, spend_uah")),
+    fetchAll(() => supabase.from("google_spend").select("date, spend, spend_uah")).catch(() => []),
+    fetchAll(() => supabase.from("channel_costs").select("channel, period, amount")),
+  ]);
+  const typeMap = new Map();
+  for (const b of buyerRows) typeMap.set(b.buyer_id, b.client_type || null);
+
+  // По кожному покупцю: перший активний заказ (→ канал привлечення) + пожиттєвий прибуток.
+  const perBuyer = new Map();
+  for (const r of orderRows) {
+    if (!r.ordered_at || !r.buyer_id) continue;
+    const t = typeMap.get(r.buyer_id);
+    if (t === "системні") continue;
+    if (statusGroup(r.order_status) === "cancelled") continue;
+    const gp = (r.revenue != null ? parseFloat(r.revenue) : 0) - (r.cogs != null ? parseFloat(r.cogs) : 0);
+    let b = perBuyer.get(r.buyer_id);
+    if (!b) { b = { first: null, profit: 0 }; perBuyer.set(r.buyer_id, b); }
+    b.profit += gp;
+    if (!b.first || r.ordered_at < b.first.at) b.first = { at: r.ordered_at, us: r.utm_source, um: r.utm_medium, uc: r.utm_campaign, sn: r.source_name };
+  }
+
+  const byCh = new Map();
+  for (const [id, b] of perBuyer) {
+    if (!b.first) continue;
+    const dk = ymdKey(b.first.at);
+    if (!dk || dk < since) continue; // привлечено до вікна (нема розходу)
+    const ch = normChannel(b.first.us, b.first.um, b.first.sn, b.first.uc);
+    let x = byCh.get(ch);
+    if (!x) { x = { channel: ch, opt_n: 0, opt_p: 0, ret_n: 0, ret_p: 0 }; byCh.set(ch, x); }
+    if (typeMap.get(id) === "опт") { x.opt_n++; x.opt_p += b.profit; } else { x.ret_n++; x.ret_p += b.profit; }
+  }
+
+  // Розхід по каналах у вікні [since, сьогодні].
+  const today = ymdKey(new Date().toISOString());
+  const sinceM = since.slice(0, 7), todayM = today.slice(0, 7);
+  let metaSpend = 0, googleSpend = 0;
+  for (const r of metaRows) { if (r.date && r.date >= since && r.date <= today) metaSpend += parseFloat(r.spend_uah != null ? r.spend_uah : (r.spend || 0)) || 0; }
+  for (const r of (googleRows || [])) { if (r.date && r.date >= since && r.date <= today) googleSpend += parseFloat(r.spend_uah != null ? r.spend_uah : (r.spend || 0)) || 0; }
+  const costMap = new Map();
+  for (const c of costRows) { if (c.period >= sinceM && c.period <= todayM) costMap.set(c.channel, (costMap.get(c.channel) || 0) + (parseFloat(c.amount) || 0)); }
+  const spendOf = (ch) => ch === "Meta Ads" ? metaSpend : ch === "Google Ads" ? googleSpend : (costMap.get(ch) || 0);
+
+  const rows = Array.from(byCh.values()).map((x) => {
+    const all = x.opt_n + x.ret_n;
+    const spend = Math.round(spendOf(x.channel));
+    const cac = (spend > 0 && all > 0) ? Math.round(spend / all) : null;
+    const ltvOpt = x.opt_n ? Math.round(x.opt_p / x.opt_n) : 0;
+    const ltvRet = x.ret_n ? Math.round(x.ret_p / x.ret_n) : 0;
+    return {
+      channel: x.channel, opt_clients: x.opt_n, retail_clients: x.ret_n,
+      opt_profit: Math.round(x.opt_p), retail_profit: Math.round(x.ret_p),
+      spend, cac, ltv_opt: ltvOpt, ltv_retail: ltvRet,
+      ltv_cac_opt: cac ? +(ltvOpt / cac).toFixed(1) : null,
+      ltv_cac_retail: cac ? +(ltvRet / cac).toFixed(1) : null,
+      paid: spend > 0,
+    };
+  }).filter((r) => (r.opt_clients + r.retail_clients) >= 3).sort((a, b) => b.opt_profit - a.opt_profit);
+
+  return res.status(200).json({ since, rows });
+}
+
 module.exports = async function handler(req, res) {
   res.setHeader("Access-Control-Allow-Origin", "*");
   res.setHeader("Access-Control-Allow-Methods", "GET,POST,OPTIONS");
@@ -1802,6 +1875,7 @@ module.exports = async function handler(req, res) {
     if (type === "segments") return await handleSegments(req, res, supabase);
     if (type === "acquisition") return await handleAcquisition(req, res, supabase);
     if (type === "assist") return await handleAssist(req, res, supabase);
+    if (type === "channel_ltv_cac") return await handleChannelLtvCac(req, res, supabase);
     if (type === "report_excel") return await handleReportExcel(req, res, supabase);
     if (type === "opt_quality") return await handleOptQuality(req, res, supabase);
     if (type === "reorder_recs") return await handleReorderRecs(req, res, supabase);
