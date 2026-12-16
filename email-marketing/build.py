@@ -5,7 +5,8 @@ OUT=sys.argv[1]
 feed={x['code']:x for x in json.load(open(SITE+'feed.json')) if x['code']}
 VIBER='viber://chat?number=%2B380638631553'
 def utm(url,camp,content):
-    return f"{url}?utm_source=sendpulse&utm_medium=email&utm_campaign={camp}&utm_content={content}"
+    # utm_source/medium/campaign додає галочка UTM у SendPulse; у посиланні лише utm_content (артикул)
+    return f"{url}?utm_content={content}"
 def short(name):
     n=name.rsplit('(',1)[0].strip()
     n=n.replace(' з медичного золота','').replace('позолота 18К','18К')
